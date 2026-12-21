@@ -1,3 +1,4 @@
+import asyncio
 import json
 
 import httpx
@@ -13,6 +14,7 @@ def _settings() -> RagClientSettings:
         rag_service_url='http://rag.test',
         rag_service_api_key='test-api-key',
         rag_search_timeout_seconds=5.0,
+        rag_health_timeout_seconds=3.0,
         rag_search_top_k=5,
     )
 
@@ -60,6 +62,37 @@ async def test_search_sends_api_key_header_and_request_body():
     assert captured_request['headers']['x-api-key'] == 'test-api-key'
     assert captured_request['url'] == 'http://rag.test/api/v1/search'
     assert json.loads(captured_request['body']) == {'query': 'квота', 'top_k': 3}
+
+
+async def test_search_and_health_have_independent_http_timeouts():
+    read_timeouts = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        read_timeouts[request.url.path] = request.extensions['timeout']['read']
+        return httpx.Response(200, json={'chunks': []})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http_client:
+        client = RagClient(http_client, _settings())
+        await client.search(query='квота', top_k=5)
+        assert await client.check_health()
+
+    assert read_timeouts == {'/api/v1/search': 5.0, '/api/v1/health': 3.0}
+
+
+async def test_search_and_health_cancel_requests_that_exceed_the_total_budget():
+    async def stalled_handler(_request: httpx.Request) -> httpx.Response:
+        await asyncio.Event().wait()
+        pytest.fail('Зависший запрос должен быть отменён')
+
+    settings = _settings().model_copy(update={
+        'rag_search_timeout_seconds': 0.02,
+        'rag_health_timeout_seconds': 0.01,
+    })
+    async with httpx.AsyncClient(transport=httpx.MockTransport(stalled_handler)) as http_client:
+        client = RagClient(http_client, settings)
+        with pytest.raises(RagUnavailableError, match='Таймаут поиска RAG'):
+            await client.search(query='квота', top_k=5)
+        assert not await client.check_health()
 
 
 async def test_search_raises_rag_unavailable_on_timeout():

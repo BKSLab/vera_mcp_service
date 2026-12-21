@@ -31,7 +31,8 @@ class RagClientSettings(SettingsBase):
 
     rag_service_url: str
     rag_service_api_key: SecretStr
-    rag_search_timeout_seconds: float = 10.0
+    rag_search_timeout_seconds: float = Field(default=35.0, gt=0)
+    rag_health_timeout_seconds: float = Field(default=3.0, gt=0)
     rag_search_top_k: int = 5
 
 
